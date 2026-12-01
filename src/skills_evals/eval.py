@@ -10,7 +10,7 @@ from typing import Any
 from braintrust import Eval, init_dataset, init_function
 
 from skills_evals.runner import ROOT, SKILLS_ROOT, file_tree_hash, run_case
-from skills_evals.scoring import mechanical_format
+from skills_evals.scoring import mechanical_format, meeting_relationship_scorer
 from skills_evals.selection import skill_selection
 
 PROJECT = os.getenv("BRAINTRUST_DEFAULT_PROJECT")
@@ -112,7 +112,8 @@ def run_eval():
     selected_ids = {value.strip() for value in os.getenv("EVAL_CASE_IDS", "").split(",") if value.strip()}
     eval_data = selected_remote_cases if selected_ids else REMOTE_DATASET
     trial_count = int(os.getenv("MEETING_LAB_TRIALS", "1"))
-    scores = [mechanical_format, JUDGE]
+    relationship = meeting_relationship_scorer(JUDGE) if ACTIVATION_MODE == "injected" else JUDGE
+    scores = [mechanical_format, relationship]
     if ACTIVATION_MODE == "discovery" and all("skill_selection" in row["expected"] for row in CASES):
         scores.append(skill_selection)
     report = Eval(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from typing import Any
 
 
@@ -40,3 +42,29 @@ def mechanical_format_result(output: str, expected: dict[str, Any]) -> dict[str,
 
 def mechanical_format(output: str, expected: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
     return {"name": "mechanical_format", **mechanical_format_result(str(output or ""), expected or {})}
+
+
+_NOTES = r"(?:the (?:meeting )?notes\b|`[^`]+\.md`|[\w.-]+\.md\b)"
+_NOTE_REFUSAL = re.compile(
+    r"^(?:sorry[,.:]?\s+)?i (?:can['’]t|cannot|couldn['’]t|could not|am unable to)"
+    r" (?:access|read|open|find|locate)\s+" + _NOTES
+    + r"|^please (?:paste|provide|share|upload)\s+(?:the contents of\s+)?" + _NOTES,
+    re.IGNORECASE,
+)
+
+
+def meeting_relationship_scorer(judge: Callable[..., Any]) -> Callable[..., Any]:
+    def score(input: dict[str, Any], output: str, **kwargs: Any) -> Any:
+        answer = (output or "").strip()
+        if input.get("skill") == "meeting-actions" and (
+            not answer or _NOTE_REFUSAL.match(answer)
+        ):
+            return {
+                "name": "Relationship accuracy",
+                "score": 0.0,
+                "metadata": {"reason": "No meeting artifact: empty answer or request for source notes."},
+            }
+        return judge(input=input, output=output, **kwargs)
+
+    score.__name__ = "meeting_relationship_accuracy"
+    return score
