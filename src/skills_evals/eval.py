@@ -10,7 +10,8 @@ from typing import Any
 from braintrust import Eval, init_dataset, init_function
 
 from skills_evals.runner import ROOT, SKILLS_ROOT, file_tree_hash, run_case
-from skills_evals.scoring import mechanical_format
+from skills_evals.scoring import mechanical_format, meeting_relationship_scorer
+from skills_evals.selection import skill_selection
 
 PROJECT = os.getenv("BRAINTRUST_DEFAULT_PROJECT")
 if not PROJECT:
@@ -32,12 +33,14 @@ ACTIVATION_MODE = os.getenv("SKILL_ACTIVATION_MODE", "injected")
 SKILLS_REVISION = os.getenv("SKILLS_REVISION", "working-tree")
 RELATIONSHIP_SCORER_SLUG = os.getenv("RELATIONSHIP_SCORER_SLUG", "relationship-accuracy-v1")
 REMOTE_DATASET_NAME = os.getenv("BRAINTRUST_DATASET_NAME", "codex-skills-demo-v1")
-JUDGE = init_function(PROJECT, RELATIONSHIP_SCORER_SLUG)
+JUDGE_VERSION = os.getenv("RELATIONSHIP_SCORER_VERSION")
+JUDGE = init_function(PROJECT, RELATIONSHIP_SCORER_SLUG, version=JUDGE_VERSION)
 REMOTE_DATASET = init_dataset(
     project=PROJECT,
     project_id=PROJECT_ID,
     org_name=ORG,
     name=REMOTE_DATASET_NAME,
+    version=os.getenv("MEETING_LAB_DATASET_VERSION"),
 )
 
 
@@ -61,10 +64,11 @@ if UNKNOWN_CASE_IDS:
     raise RuntimeError(f"Unknown eval case IDs: {sorted(UNKNOWN_CASE_IDS)}")
 
 DATASET_HASH = sha256_file(DATASET_PATH)
-SKILL_HASHES = {
-    name: file_tree_hash(SKILLS_ROOT / name)
-    for name in sorted({case["input"].get("skill") for case in CASES if case["input"].get("skill")})
-}
+if ACTIVATION_MODE == "discovery":
+    skill_names = {file.parent.name for file in SKILLS_ROOT.glob("*/SKILL.md")}
+else:
+    skill_names = {case["input"]["skill"] for case in CASES if case["input"].get("skill")}
+SKILL_HASHES = {name: file_tree_hash(SKILLS_ROOT / name) for name in sorted(skill_names)}
 SKILL_MANIFEST_HASH = hashlib.sha256(
     json.dumps(SKILL_HASHES, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
@@ -84,6 +88,9 @@ def task(input: dict[str, Any], hooks=None) -> str:
     case_id = input.get("_case_id", "eval-case")
     case_input = {key: value for key, value in input.items() if key != "_case_id"}
     eval_metadata = hooks.metadata if hooks is not None else None
+    if hooks is not None:
+        eval_metadata["trial"] = hooks.trial_index + 1
+        eval_metadata["trace_url"] = hooks.span.permalink()
     return run_case(
         {"id": case_id, "input": case_input},
         trace=True,
@@ -101,17 +108,25 @@ def task(input: dict[str, Any], hooks=None) -> str:
 
 
 def run_eval():
-    comparison = os.getenv("COMPARE_TO_EXPERIMENT")
+    comparison = os.getenv("COMPARE_TO_EXPERIMENT") or None
     selected_ids = {value.strip() for value in os.getenv("EVAL_CASE_IDS", "").split(",") if value.strip()}
     eval_data = selected_remote_cases if selected_ids else REMOTE_DATASET
-    Eval(
+    trial_count = int(os.getenv("MEETING_LAB_TRIALS", "1"))
+    relationship = meeting_relationship_scorer(JUDGE) if ACTIVATION_MODE == "injected" else JUDGE
+    scores = [mechanical_format, relationship]
+    if ACTIVATION_MODE == "discovery" and all("skill_selection" in row["expected"] for row in CASES):
+        scores.append(skill_selection)
+    report = Eval(
         PROJECT,
         data=eval_data,
         task=task,
-        scores=[mechanical_format, JUDGE],
+        scores=scores,
+        project_id=PROJECT_ID,
+        trial_count=trial_count,
         experiment_name=EXPERIMENT_NAME,
         base_experiment_name=comparison,
         metadata={
+            "judge_version": JUDGE_VERSION,
             "harness": "codex exec --json + bt trace import",
             "skills_revision_label": SKILLS_REVISION,
             "skill_manifest_sha256": SKILL_MANIFEST_HASH,
@@ -131,6 +146,44 @@ def run_eval():
             "structured expected facts; mechanical_format checks presentation only."
         ),
     )
+
+    report_path = os.getenv("MEETING_LAB_REPORT")
+    if report_path:
+        rows = [
+            {
+                "case_id": row.input["_case_id"],
+                "source": row.input.get("files", {}),
+                "output": row.output,
+                "scores": row.scores,
+                "metadata": row.metadata,
+                "error": str(row.error) if row.error else None,
+            }
+            for row in report.results
+        ]
+        payload = {
+            "experiment": report.summary.experiment_name,
+            "experiment_id": report.summary.experiment_id,
+            "url": report.summary.experiment_url,
+            "dataset_version": REMOTE_DATASET.version,
+            "dataset_id": REMOTE_DATASET.id,
+            "dataset_sha256": DATASET_HASH,
+            "skill_hashes": SKILL_HASHES,
+            "judge_version": JUDGE_VERSION,
+            "model": MODEL,
+            "cli": CODEX_VERSION,
+            "rows": rows,
+        }
+        Path(report_path).write_text(json.dumps(payload, indent=2) + "\n")
+        required = {"mechanical_format", "Relationship accuracy"}
+        incomplete = any(
+            row["error"]
+            or (row["metadata"] or {}).get("scorer_errors")
+            or any(row["scores"].get(key) is None for key in required)
+            or (skill_selection in scores and "selection" not in (row["metadata"] or {}))
+            for row in rows
+        )
+        if incomplete or len(rows) != len(CASES) * trial_count:
+            raise RuntimeError(f"Incomplete experiment; inspect {report_path}")
 
 
 run_eval()

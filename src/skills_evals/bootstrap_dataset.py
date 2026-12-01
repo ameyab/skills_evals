@@ -46,7 +46,10 @@ def main() -> None:
             },
             "tags": ["codex-skills-eval", case["input"].get("prompt_condition", "unspecified")],
         }
-        if case["id"] in existing:
+        current = existing.get(case["id"])
+        if current and all(current.get(key) == record[key] for key in ("input", "expected", "metadata")):
+            continue
+        if current:
             dataset.update(id=case["id"], **record)
         else:
             dataset.insert(id=case["id"], **record)
@@ -63,7 +66,6 @@ def main() -> None:
             }
         )
     )
-    dataset.close()
 
 
 if __name__ == "__main__":

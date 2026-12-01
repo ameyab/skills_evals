@@ -6,8 +6,11 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from skills_evals.selection import selection_evidence
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS_ROOT = ROOT / os.getenv("SKILLS_DIR", "skills")
@@ -142,7 +145,7 @@ def run_case(
     activation_mode: str = "injected",
 ) -> str:
     task = case["input"]
-    with tempfile.TemporaryDirectory(prefix=f"codex-eval-{case['id']}-", dir="/private/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"codex-eval-{case['id']}-") as tmp:
         fixture = Path(tmp)
         prompt, skill_hash = materialize_fixture(case, fixture, activation_mode)
         model = os.getenv("CODEX_MODEL", MODEL)
@@ -152,22 +155,24 @@ def run_case(
             "--sandbox", sandbox, "--cd", str(fixture), prompt,
         ]
         env = controlled_environment(project)
+        # Only the importer needs Braintrust credentials.
+        agent_env = {key: value for key, value in env.items() if not key.startswith("BRAINTRUST_")}
         if not trace:
             # Ephemeral sessions cannot be imported, so preserve only ordinary run sessions.
             command.insert(2, "--ephemeral")
-            return _run_codex(command, env, fixture)[1]
+            return _run_codex(command, agent_env, fixture)[1]
 
-        session_id, final, events = _run_codex(command, env, fixture)
-        serialized_events = json.dumps(events, ensure_ascii=False)
-        installed_skill_paths = [
-            f".agents/skills/{path.name}/SKILL.md"
-            for path in SKILLS_ROOT.iterdir()
-            if path.is_dir() and (path / "SKILL.md").is_file()
-        ] if activation_mode == "discovery" else []
-        observed_skill_paths = [
-            path for path in installed_skill_paths
-            if path in serialized_events or path.replace("/", "\\") in serialized_events
-        ]
+        start = time.monotonic()
+        session_id, final, events = _run_codex(command, agent_env, fixture)
+        elapsed = time.monotonic() - start
+        library = {
+            path.parent.name: path.read_text(encoding="utf-8")
+            for path in (fixture / ".agents" / "skills").glob("*/SKILL.md")
+        }
+        selection = selection_evidence(events, library)
+        usage = [event["usage"] for event in events if event.get("type") == "turn.completed" and event.get("usage")]
+        usage_totals = {key: sum(turn.get(key, 0) for turn in usage)
+                        for key in sorted({key for turn in usage for key in turn})}
         metadata = {
             "traffic_type": "eval",
             "environment": "eval",
@@ -177,8 +182,8 @@ def run_case(
             "skill_revision": os.getenv("SKILLS_REVISION", "working-tree"),
             "skill_sha256": skill_hash,
             "activation_mode": activation_mode,
-            "skill_library_available_count": len(installed_skill_paths),
-            "skill_load_paths_observed_in_codex_events": observed_skill_paths,
+            "skill_library_available_count": len(library),
+            "skill_load_paths_observed_in_codex_events": sorted({read["path"] for read in selection["reads"]}),
             "model": model,
             "sandbox": sandbox,
         }
@@ -215,9 +220,15 @@ def run_case(
             summary = json.loads(imported.stdout).get("summaries", [{}])[0]
         except (json.JSONDecodeError, IndexError):
             summary = {}
+        if not summary.get("root_span_id") or not summary.get("span_count"):
+            raise RuntimeError("Codex import did not report a linked, nonempty trace")
         if eval_metadata is not None:
             eval_metadata.update(
                 {
+                    "skill_sha256": skill_hash,
+                    "codex_seconds": elapsed,
+                    "codex_usage": usage_totals,
+                    **({"selection": selection} if activation_mode == "discovery" else {}),
                     "trace_root_span_id": summary.get("root_span_id"),
                     "trace_span_count": summary.get("span_count"),
                     "trace_source": "codex_session_import",

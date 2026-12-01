@@ -2,6 +2,8 @@
 
 This project compares Codex outputs with a baseline skill and a candidate skill. The primary eval injects the selected `SKILL.md` into the prompt. It measures instruction following for a known skill; it does not measure skill discovery or activation. A separate discovery eval installs complete skill directories in the fixture and tests relevant and irrelevant requests.
 
+Start with the [two-command meeting lab](MEETING-LAB.md) to run discovery and compare the two meeting skill revisions in your own Braintrust project.
+
 ## Setup
 
 Requirements: Python 3.13+, `uv`, Codex CLI, Braintrust CLI, Codex authentication, and a Braintrust API key.
