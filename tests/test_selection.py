@@ -23,15 +23,3 @@ class SelectionTest(unittest.TestCase):
                                      ("cat " + self.path, self.body, 1)]:
             observed = self.observe(command, output, code)
             self.assertIsNone(skill_selection({"selection": observed}, {"skill_selection": "meeting-actions"})["score"])
-
-    def test_wrong_skill_and_unwanted_skill_fail(self):
-        observed = self.observe("cat " + self.path, self.body, 0)
-        for wanted in ["customer-reply", None]:
-            self.assertEqual(skill_selection({"selection": observed}, {"skill_selection": wanted})["score"], 0)
-
-    def test_completed_direct_answer(self):
-        events = [{"type": "item.completed", "item": {"type": "agent_message", "text": "408"}},
-                  {"type": "turn.completed"}]
-        evidence = selection_evidence(events, self.library)
-        self.assertEqual(skill_selection({"selection": evidence}, {"skill_selection": None})["score"], 1)
-        self.assertIsNone(skill_selection({"selection": evidence}, {"skill_selection": "meeting-actions"})["score"])

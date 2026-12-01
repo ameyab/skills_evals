@@ -30,12 +30,11 @@ def main() -> None:
     bootstrap.add_argument("--project-id", default=os.getenv("BRAINTRUST_PROJECT_ID"))
     bootstrap.add_argument("--dataset", default=os.getenv("BRAINTRUST_DATASET_NAME", "codex-skills-demo-v1"))
     sub.add_parser("discover", help="Run the meeting lab's skill-selection experiment")
-    compare = sub.add_parser("compare", help="Run three paired trials followed by the reserved meeting")
-    compare.add_argument("--smoke", action="store_true", help="Run one development pair only")
+    sub.add_parser("compare", help="Run three paired trials followed by the reserved meeting")
     args = parser.parse_args()
     if args.command in {"discover", "compare"}:
         from skills_evals.lab import run_lab
-        run_lab(args.command, smoke=getattr(args, "smoke", False))
+        run_lab(args.command)
         return
     if args.command == "run":
         case = next((item for item in load_cases(args.dataset) if item["id"] == args.case_id), None)
